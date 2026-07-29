@@ -1,0 +1,11 @@
+{
+  "name": "Football Intelligence Hub",
+  "short_name": "Football Hub",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#07100b",
+  "theme_color": "#09120d",
+  "description": "ข่าวฟุตบอลจากแหล่งน่าเชื่อถือ พร้อมสรุปภาษาไทย",
+  "icons": [{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}

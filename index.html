@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="th" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#09120d">
+  <meta name="description" content="Football Intelligence Hub — ข่าวฟุตบอลจากแหล่งน่าเชื่อถือ พร้อมสรุปภาษาไทย">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <title>Football Intelligence Hub</title>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">F</div>
+      <div><h1>Football Intelligence</h1><p>Trusted sources · Thai summaries · No clickbait</p></div>
+    </div>
+    <div class="top-actions">
+      <span id="dataStatus" class="status-pill">กำลังโหลดข้อมูล</span>
+      <button class="icon-btn" id="themeBtn" title="สลับธีม">☾</button>
+      <button class="btn" id="refreshBtn">รีเฟรช</button>
+    </div>
+  </header>
+
+  <nav class="main-nav panel">
+    <button class="nav-btn active" data-view="briefing">สรุปวันนี้</button>
+    <button class="nav-btn" data-view="latest">ข่าวล่าสุด</button>
+    <button class="nav-btn" data-view="transfers">ซื้อขาย</button>
+    <button class="nav-btn" data-view="longreads">บทความ</button>
+    <button class="nav-btn" data-view="international">ทีมชาติ</button>
+    <button class="nav-btn" data-view="sources">แหล่งข่าว</button>
+    <button class="nav-btn" data-view="settings">ตั้งค่า</button>
+  </nav>
+
+  <section class="team-strip panel" id="teamStrip"></section>
+  <div id="errorBar" class="error-bar" hidden></div>
+
+  <main>
+    <section class="view active" id="view-briefing">
+      <div class="hero-grid">
+        <article class="hero panel">
+          <div><div class="eyebrow">DAILY FOOTBALL BRIEF</div><h2>ข่าวสำคัญที่ควรรู้วันนี้</h2><p id="briefSubtitle">ระบบกำลังเตรียมข่าวจากแหล่งที่ผ่านการคัดกรอง</p></div>
+          <div class="hero-actions"><button class="btn primary" data-go-view="latest">อ่านข่าวทั้งหมด</button><button class="btn" data-go-view="transfers">ดูตลาดซื้อขาย</button></div>
+          <div class="hero-ball">◉</div>
+        </article>
+        <article class="panel trust-card">
+          <div class="trust-ring" id="trustRing"><div><strong id="trustAverage">—</strong><span>Trust</span></div></div>
+          <div><div class="eyebrow">SOURCE QUALITY</div><h3 id="trustLabel">กำลังตรวจแหล่งข่าว</h3><p>Official, Reuters, AP, BBC และสำนักข่าวกีฬาหลักจะถูกจัดอันดับสูงกว่า</p></div>
+        </article>
+      </div>
+
+      <div class="metric-grid" id="metrics"></div>
+
+      <div class="dashboard-grid">
+        <article class="panel widget span-2"><div class="widget-head"><div><h3>เรื่องใหญ่วันนี้</h3><p>จัดอันดับจากความสำคัญ ความใหม่ และความน่าเชื่อถือ</p></div></div><div id="topStories" class="lead-grid"></div></article>
+        <article class="panel widget"><div class="widget-head"><div><h3>สรุปตามทีมของคุณ</h3><p>ข่าวเด่นล่าสุดของแต่ละทีม</p></div></div><div id="teamBriefs" class="stack-list"></div></article>
+        <article class="panel widget"><div class="widget-head"><div><h3>ตลาดซื้อขาย</h3><p>แยกข่าวยืนยันและรายงานที่ยังไม่ยืนยัน</p></div></div><div id="transferBrief" class="stack-list"></div></article>
+        <article class="panel widget span-2"><div class="widget-head"><div><h3>บทความที่ควรอ่าน</h3><p>Analysis, Interview, Tactical และ Feature</p></div><button class="btn small" data-go-view="longreads">ดูทั้งหมด</button></div><div id="recommendedReads" class="article-row-grid"></div></article>
+        <article class="panel widget"><div class="widget-head"><div><h3>ทีมชาติ</h3><p>Tournament และทีมชาติที่ติดตาม</p></div><button class="btn small" data-go-view="international">เปิด</button></div><div id="internationalBrief" class="stack-list"></div></article>
+        <article class="panel widget"><div class="widget-head"><div><h3>กิจกรรมของคุณ</h3><p>บทความที่ Bookmark และอ่านแล้ว</p></div></div><div id="personalStats"></div></article>
+      </div>
+    </section>
+
+    <section class="view" id="view-latest">
+      <div class="section-head"><div><h2>ข่าวล่าสุด</h2><p>เฉพาะข่าวที่ผ่าน Source Allowlist</p></div></div>
+      <div class="toolbar panel">
+        <input id="newsSearch" class="input wide" placeholder="ค้นหาทีม ผู้เล่น โค้ช หรือหัวข้อ...">
+        <select id="newsTeamFilter" class="select"></select>
+        <select id="newsSourceFilter" class="select"><option value="all">ทุกระดับ</option><option value="official">Official</option><option value="tier1">Tier 1</option><option value="tier2">Tier 2</option></select>
+        <select id="newsTimeFilter" class="select"><option value="48">48 ชั่วโมง</option><option value="24">24 ชั่วโมง</option><option value="168">7 วัน</option><option value="all">ทั้งหมด</option></select>
+        <select id="newsSort" class="select"><option value="smart">Smart</option><option value="newest">ใหม่ล่าสุด</option><option value="trust">น่าเชื่อถือสูงสุด</option></select>
+      </div>
+      <div id="latestGrid" class="news-grid"></div>
+    </section>
+
+    <section class="view" id="view-transfers">
+      <div class="section-head"><div><h2>Transfer Intelligence</h2><p>แยกสถานะเพื่อไม่ให้ข่าวสนใจนักเตะถูกตีความว่าเซ็นแล้ว</p></div></div>
+      <div class="transfer-legend panel"><span class="certainty official">ยืนยันอย่างเป็นทางการ</span><span class="certainty confirmed">ยืนยันจากหลายแหล่ง</span><span class="certainty strong">รายงานน่าเชื่อถือ</span><span class="certainty developing">กำลังพัฒนา</span><span class="certainty rumor">ยังเป็นข่าวลือ</span></div>
+      <div id="transferGrid" class="news-grid"></div>
+    </section>
+
+    <section class="view" id="view-longreads">
+      <div class="section-head"><div><h2>บทความและบทวิเคราะห์</h2><p>Feature, Tactical analysis, Interview และบทความเชิงลึก</p></div></div>
+      <div id="longreadGrid" class="news-grid longread-grid"></div>
+    </section>
+
+    <section class="view" id="view-international">
+      <div class="section-head"><div><h2>ทีมชาติและ Tournament</h2><p>World Cup, Euro, Nations League, Copa América และทีมชาติสำคัญ</p></div></div>
+      <div class="panel toolbar compact-toolbar"><select id="nationFilter" class="select"></select><select id="internationalTypeFilter" class="select"><option value="all">ทุกประเภท</option><option value="match">การแข่งขัน</option><option value="squad">รายชื่อทีม</option><option value="injury">อาการบาดเจ็บ</option><option value="analysis">วิเคราะห์</option></select></div>
+      <div id="internationalGrid" class="news-grid"></div>
+    </section>
+
+    <section class="view" id="view-sources">
+      <div class="section-head"><div><h2>Source Transparency</h2><p>ดูว่าเว็บใช้แหล่งใด ให้คะแนนอย่างไร และนักข่าวคนใดอยู่ใน Watchlist</p></div></div>
+      <div id="sourceMetrics" class="metric-grid"></div>
+      <div class="source-layout">
+        <article class="panel source-section"><h3>Source Allowlist</h3><div id="sourceList" class="source-list"></div></article>
+        <article class="panel source-section"><h3>Trusted Journalist Watchlist</h3><div id="journalistList" class="journalist-grid"></div></article>
+      </div>
+      <article class="panel methodology"><h3>หลักการคัดข่าว</h3><p>ระบบไม่คัดลอกบทความเต็ม แสดงเฉพาะหัวข้อ สรุปสั้น และลิงก์ต้นฉบับ ข่าวจาก Official จะได้คะแนนสูงที่สุด ข่าวซื้อขายที่ยังไม่มีประกาศจะถูกติดป้ายว่าเป็นรายงานหรือข่าวลือ แม้จะมาจากนักข่าวที่น่าเชื่อถือก็ตาม</p></article>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="section-head"><div><h2>ตั้งค่า Feed ส่วนตัว</h2><p>เลือกทีมที่ต้องการให้แสดงก่อน ข่าวทั้งหมดจะยังค้นหาได้เสมอ</p></div></div>
+      <div class="settings-grid">
+        <article class="panel settings-card"><h3>ทีมสโมสรที่ติดตาม</h3><div id="clubSettings" class="choice-grid"></div></article>
+        <article class="panel settings-card"><h3>ทีมชาติที่ติดตาม</h3><div id="nationSettings" class="choice-grid"></div></article>
+        <article class="panel settings-card"><h3>การแสดงผล</h3><label class="toggle-row"><span>ซ่อนข่าวที่อ่านแล้วจาก Briefing</span><input id="hideReadToggle" type="checkbox"></label><label class="toggle-row"><span>แสดงเฉพาะ Source Allowlist</span><input id="strictSourcesToggle" type="checkbox"></label><label class="toggle-row"><span>เปิดลิงก์ใน Tab ใหม่</span><input id="newTabToggle" type="checkbox"></label></article>
+        <article class="panel settings-card"><h3>ข้อมูลและ Cache</h3><p id="dataInfo">ยังไม่มีข้อมูล</p><div class="button-row"><button class="btn" id="exportBookmarksBtn">Export Bookmarks</button><label class="btn">Import Bookmarks<input id="importBookmarksInput" type="file" accept=".json" hidden></label><button class="btn danger" id="clearPersonalDataBtn">ล้างข้อมูลส่วนตัว</button></div></article>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="articleModal" class="modal"><article class="modal-dialog panel"><button class="icon-btn modal-close" id="articleModalClose">✕</button><div id="articleModalContent"></div></article></div>
+<div id="toast" class="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

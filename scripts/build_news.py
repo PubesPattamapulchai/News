@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Build trusted football news JSON for GitHub Pages.
+
+The script stores titles, feed excerpts, metadata, Thai summaries, and links only.
+It never copies full articles.
+"""
+from __future__ import annotations
+import datetime as dt
+import concurrent.futures
+import email.utils
+import hashlib
+import html
+import json
+import os
+import random
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "data" / "news.json"
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+MODEL = os.getenv("SUMMARY_MODEL", "openai/gpt-4o-mini")
+AI_SUMMARY_LIMIT = int(os.getenv("AI_SUMMARY_LIMIT", "42"))
+MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "180"))
+USER_AGENT = "FootballIntelligenceHub/1.0 (+GitHub Pages personal RSS reader)"
+
+TEAMS = [
+    {"id":"man-utd","name":"Manchester United","short":"Man Utd","kind":"club","aliases":["manchester united","man utd","man united","red devils"]},
+    {"id":"man-city","name":"Manchester City","short":"Man City","kind":"club","aliases":["manchester city","man city","cityzens"]},
+    {"id":"liverpool","name":"Liverpool","short":"Liverpool","kind":"club","aliases":["liverpool","lfc","reds"]},
+    {"id":"spurs","name":"Tottenham Hotspur","short":"Spurs","kind":"club","aliases":["tottenham","tottenham hotspur","spurs"]},
+    {"id":"arsenal","name":"Arsenal","short":"Arsenal","kind":"club","aliases":["arsenal","gunners"]},
+    {"id":"chelsea","name":"Chelsea","short":"Chelsea","kind":"club","aliases":["chelsea","blues"]},
+    {"id":"newcastle","name":"Newcastle United","short":"Newcastle","kind":"club","aliases":["newcastle united","newcastle","magpies"]},
+    {"id":"aston-villa","name":"Aston Villa","short":"Aston Villa","kind":"club","aliases":["aston villa","villa"]},
+    {"id":"real-madrid","name":"Real Madrid","short":"Real Madrid","kind":"club","aliases":["real madrid","los blancos"]},
+    {"id":"barcelona","name":"FC Barcelona","short":"Barcelona","kind":"club","aliases":["fc barcelona","barcelona","barça","barca"]},
+    {"id":"bayern","name":"Bayern Munich","short":"Bayern","kind":"club","aliases":["bayern munich","bayern münchen","bayern"]},
+    {"id":"england","name":"England","short":"England","kind":"nation","aliases":["england national team","england","three lions"]},
+    {"id":"spain","name":"Spain","short":"Spain","kind":"nation","aliases":["spain national team","la roja","spain"]},
+    {"id":"germany","name":"Germany","short":"Germany","kind":"nation","aliases":["germany national team","die mannschaft","germany"]},
+    {"id":"france","name":"France","short":"France","kind":"nation","aliases":["france national team","les bleus","france"]},
+    {"id":"argentina","name":"Argentina","short":"Argentina","kind":"nation","aliases":["argentina national team","la albiceleste","argentina"]},
+    {"id":"brazil","name":"Brazil","short":"Brazil","kind":"nation","aliases":["brazil national team","seleção","selecao","brazil"]},
+    {"id":"portugal","name":"Portugal","short":"Portugal","kind":"nation","aliases":["portugal national team","portugal"]},
+    {"id":"netherlands","name":"Netherlands","short":"Netherlands","kind":"nation","aliases":["netherlands national team","oranje","netherlands","holland"]},
+    {"id":"italy","name":"Italy","short":"Italy","kind":"nation","aliases":["italy national team","azzurri","italy"]},
+    {"id":"thailand","name":"Thailand","short":"Thailand","kind":"nation","aliases":["thailand national team","ช้างศึก","ทีมชาติไทย","thailand"]},
+]
+
+OFFICIAL_DOMAINS = {
+    "manutd.com":"Manchester United","mancity.com":"Manchester City","liverpoolfc.com":"Liverpool FC",
+    "tottenhamhotspur.com":"Tottenham Hotspur","arsenal.com":"Arsenal","chelseafc.com":"Chelsea FC",
+    "newcastleunited.com":"Newcastle United","avfc.co.uk":"Aston Villa","realmadrid.com":"Real Madrid",
+    "fcbarcelona.com":"FC Barcelona","fcbayern.com":"FC Bayern","fifa.com":"FIFA","uefa.com":"UEFA",
+    "thefa.com":"The FA","rfef.es":"RFEF","dfb.de":"DFB","fff.fr":"FFF","afa.com.ar":"AFA",
+    "cbf.com.br":"CBF","fpf.pt":"FPF","onsoranje.nl":"KNVB","figc.it":"FIGC","fathailand.org":"FA Thailand",
+}
+
+TRUSTED_SOURCES = [
+    {"name":"Reuters","domains":["reuters.com"],"tier":"tier1","score":98},
+    {"name":"Associated Press","domains":["apnews.com"],"tier":"tier1","score":97},
+    {"name":"BBC Sport","domains":["bbc.com","bbc.co.uk"],"tier":"tier1","score":96},
+    {"name":"The Athletic","domains":["nytimes.com"],"name_patterns":["The Athletic"],"tier":"tier1","score":94},
+    {"name":"Sky Sports","domains":["skysports.com"],"tier":"tier1","score":93},
+    {"name":"The Guardian","domains":["theguardian.com"],"tier":"tier1","score":92},
+    {"name":"ESPN","domains":["espn.com"],"tier":"tier1","score":91},
+    {"name":"The Telegraph","domains":["telegraph.co.uk"],"tier":"tier2","score":89},
+    {"name":"The Times","domains":["thetimes.com"],"tier":"tier2","score":89},
+    {"name":"CBS Sports","domains":["cbssports.com"],"tier":"tier2","score":86},
+    {"name":"The Independent","domains":["independent.co.uk"],"tier":"tier2","score":85},
+    {"name":"Le Monde","domains":["lemonde.fr"],"tier":"tier2","score":86},
+]
+
+DIRECT_FEEDS = [
+    {"name":"BBC Sport","url":"https://feeds.bbci.co.uk/sport/football/rss.xml","tier":"tier1","score":96},
+    {"name":"The Guardian","url":"https://www.theguardian.com/football/rss","tier":"tier1","score":92},
+]
+
+JOURNALISTS = [
+    {"name":"David Ornstein","outlet":"The Athletic","focus":"Transfers and major Premier League stories"},
+    {"name":"Simon Stone","outlet":"BBC Sport","focus":"Manchester United and English football"},
+    {"name":"Laurie Whitwell","outlet":"The Athletic","focus":"Manchester United"},
+    {"name":"James Ducker","outlet":"The Telegraph","focus":"Manchester clubs"},
+    {"name":"Sam Lee","outlet":"The Athletic","focus":"Manchester City"},
+    {"name":"Paul Joyce","outlet":"The Times","focus":"Liverpool and North West football"},
+    {"name":"James Pearce","outlet":"The Athletic","focus":"Liverpool"},
+    {"name":"Charlie Eccleshare","outlet":"The Athletic","focus":"Tottenham Hotspur"},
+    {"name":"James McNicholas","outlet":"The Athletic","focus":"Arsenal"},
+    {"name":"Liam Twomey","outlet":"The Athletic","focus":"Chelsea"},
+    {"name":"Luke Edwards","outlet":"The Telegraph","focus":"Newcastle United"},
+    {"name":"George Caulkin","outlet":"The Athletic","focus":"Newcastle United"},
+    {"name":"Jacob Tanswell","outlet":"The Athletic","focus":"Aston Villa"},
+    {"name":"Mario Cortegana","outlet":"The Athletic","focus":"Real Madrid"},
+    {"name":"Sid Lowe","outlet":"The Guardian","focus":"Spanish football"},
+    {"name":"Pol Ballús","outlet":"The Athletic","focus":"Barcelona"},
+    {"name":"Raphael Honigstein","outlet":"The Athletic","focus":"German football and Bayern"},
+    {"name":"Julien Laurens","outlet":"ESPN","focus":"French and European football"},
+]
+
+SEARCH_QUERIES = [
+    '"Manchester United" when:3d','"Manchester City" when:3d','Liverpool football when:3d',
+    '"Tottenham Hotspur" OR Spurs when:3d','Arsenal football when:3d','Chelsea football when:3d',
+    '"Newcastle United" when:3d','"Aston Villa" when:3d','"Real Madrid" when:3d',
+    '"FC Barcelona" OR Barcelona football when:3d','"Bayern Munich" when:3d',
+    '"England national team" football when:3d','"Spain national team" football when:3d',
+    '"Germany national team" football when:3d','"France national team" football when:3d',
+    '"Argentina national team" football when:3d','"Brazil national team" football when:3d',
+    '"Portugal national team" football when:3d','"Netherlands national team" football when:3d',
+    '"Italy national team" football when:3d','"Thailand national team" football when:7d',
+    'football transfer Reuters OR BBC OR "The Athletic" when:2d',
+    'football tactics analysis interview when:3d','FIFA OR UEFA national teams football when:3d',
+    'site:reuters.com soccer when:3d','site:apnews.com soccer when:3d','site:bbc.co.uk/sport/football when:3d',
+]
+
+SEARCH_QUERIES += [
+    f'site:{domain} football when:7d'
+    for domain in [
+        'manutd.com','mancity.com','liverpoolfc.com','tottenhamhotspur.com','arsenal.com',
+        'chelseafc.com','newcastleunited.com','avfc.co.uk','realmadrid.com','fcbarcelona.com',
+        'fcbayern.com','fifa.com','uefa.com','thefa.com','fathailand.org'
+    ]
+]
+
+TRANSFER_WORDS = re.compile(r"\b(transfer|sign(?:ed|ing)?|deal|bid|offer|target|interest(?:ed)?|talks|negotiat|medical|contract|loan|move|fee|release clause|window)\b", re.I)
+ANALYSIS_WORDS = re.compile(r"\b(analysis|tactical|tactics|inside|explained|why|feature|interview|exclusive|long read|profile|opinion)\b", re.I)
+INJURY_WORDS = re.compile(r"\b(injur|fitness|hamstring|ankle|knee|surgery|ruled out|doubt)\b", re.I)
+SQUAD_WORDS = re.compile(r"\b(squad|call-up|called up|selection|roster)\b", re.I)
+MATCH_WORDS = re.compile(r"\b(match|game|fixture|final|semi-final|quarter-final|qualifier|friendly|beat|defeat|win|draw)\b", re.I)
+BREAKING_WORDS = re.compile(r"\b(breaking|official|confirmed|announces?|statement)\b", re.I)
+OFFICIAL_CONFIRM_WORDS = re.compile(r"\b(has signed|have signed|signs for|announced the signing|officially joined|contract until|completes transfer)\b", re.I)
+STRONG_REPORT_WORDS = re.compile(r"\b(advanced talks|agreement in principle|set to|close to|expected to|medical|finalising|finalizing)\b", re.I)
+DEVELOPING_WORDS = re.compile(r"\b(in talks|considering|interested|targeting|monitoring|exploring|bid|offer)\b", re.I)
+
+
+def clean_text(value: str | None) -> str:
+    if not value: return ""
+    value = html.unescape(value)
+    value = re.sub(r"<[^>]+>", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def fetch(url: str, attempts: int = 4, timeout: int = 25) -> bytes:
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(url, headers={"User-Agent":USER_AGENT,"Accept":"application/rss+xml, application/xml, text/xml, */*"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError) as error:
+            last_error = error
+            if attempt < attempts: time.sleep(min(12,1.4*2**(attempt-1))+random.random())
+    raise RuntimeError(f"Fetch failed: {url}: {last_error}")
+
+
+def parse_date(value: str | None) -> str:
+    if not value: return dt.datetime.now(dt.timezone.utc).isoformat()
+    try:
+        parsed=email.utils.parsedate_to_datetime(value)
+        if parsed.tzinfo is None: parsed=parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc).isoformat()
+    except Exception:
+        try: return dt.datetime.fromisoformat(value.replace("Z","+00:00")).astimezone(dt.timezone.utc).isoformat()
+        except Exception: return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def find_text(node: ET.Element, names: list[str]) -> str:
+    for child in node.iter():
+        if child.tag.split("}")[-1].lower() in names and child.text: return child.text.strip()
+    return ""
+
+
+def find_link(node: ET.Element) -> str:
+    for child in node.iter():
+        if child.tag.split("}")[-1].lower()=="link":
+            if child.text and child.text.strip().startswith("http"): return child.text.strip()
+            if child.attrib.get("href","").startswith("http"): return child.attrib["href"]
+    return find_text(node,["guid"])
+
+
+def parse_feed(data: bytes, fallback_source: str = "") -> list[dict[str,Any]]:
+    root=ET.fromstring(data)
+    items=[node for node in root.iter() if node.tag.split("}")[-1].lower() in {"item","entry"}]
+    result=[]
+    for item in items:
+        title=clean_text(find_text(item,["title"]));url=find_link(item)
+        description=clean_text(find_text(item,["description","summary","content","encoded"]))
+        published=find_text(item,["pubdate","published","updated","date"])
+        author=clean_text(find_text(item,["author","creator","name"]))
+        source_name,source_url=fallback_source,""
+        for child in item.iter():
+            if child.tag.split("}")[-1].lower()=="source":
+                source_name=clean_text(child.text) or source_name;source_url=child.attrib.get("url","")
+        if title and url: result.append({"title":title,"url":url,"description":description[:600],"publishedAt":parse_date(published),"author":author,"feedSourceName":source_name,"feedSourceUrl":source_url})
+    return result
+
+
+def domain_of(url: str) -> str:
+    try: return urllib.parse.urlparse(url).netloc.lower().split(":")[0].removeprefix("www.")
+    except Exception: return ""
+
+
+def match_source(item: dict[str,Any], direct: dict[str,Any] | None = None) -> dict[str,Any] | None:
+    if direct: return {"name":direct["name"],"tier":direct["tier"],"score":direct["score"],"domain":domain_of(direct["url"]),"feed":direct["url"]}
+    source_domain=domain_of(item.get("feedSourceUrl",""));source_name=item.get("feedSourceName","")
+    for domain,name in OFFICIAL_DOMAINS.items():
+        if source_domain==domain or source_domain.endswith("."+domain): return {"name":name,"tier":"official","score":100,"domain":domain}
+    for source in TRUSTED_SOURCES:
+        domain_match=any(source_domain==domain or source_domain.endswith("."+domain) for domain in source.get("domains",[]))
+        name_match=any(pattern.lower() in source_name.lower() for pattern in source.get("name_patterns",[]))
+        if domain_match or name_match: return {"name":source["name"],"tier":source["tier"],"score":source["score"],"domain":source_domain}
+    return None
+
+
+def classify_teams(text: str) -> tuple[list[str],list[str]]:
+    lower=text.lower();clubs=[];nations=[]
+    for team in TEAMS:
+        if any(alias.lower() in lower for alias in team["aliases"]): (clubs if team["kind"]=="club" else nations).append(team["id"])
+    return sorted(set(clubs)),sorted(set(nations))
+
+
+def classify_category(text: str, nations: list[str]) -> str:
+    if TRANSFER_WORDS.search(text): return "transfer"
+    if INJURY_WORDS.search(text): return "injury"
+    if SQUAD_WORDS.search(text): return "squad"
+    if ANALYSIS_WORDS.search(text):
+        if re.search(r"\b(tactical|tactics)\b",text,re.I): return "tactical"
+        if re.search(r"\binterview\b",text,re.I): return "interview"
+        if re.search(r"\b(feature|profile|inside|long read)\b",text,re.I): return "feature"
+        return "analysis"
+    if MATCH_WORDS.search(text): return "match"
+    if nations: return "international"
+    return "news"
+
+
+def classify_certainty(text: str, tier: str, category: str) -> str:
+    if category!="transfer": return "not_applicable"
+    if tier=="official" and (OFFICIAL_CONFIRM_WORDS.search(text) or BREAKING_WORDS.search(text)): return "official"
+    if OFFICIAL_CONFIRM_WORDS.search(text) and tier=="tier1": return "confirmed"
+    if STRONG_REPORT_WORDS.search(text) and tier in {"tier1","tier2"}: return "strong_report"
+    if DEVELOPING_WORDS.search(text): return "developing"
+    return "rumor"
+
+
+def importance_score(article: dict[str,Any]) -> int:
+    score=45+{"official":25,"tier1":18,"tier2":10}.get(article["sourceTier"],0)
+    if article["isBreaking"]: score+=12
+    if article["category"]=="transfer": score+=5
+    if len(article["teams"])+len(article["nations"])>1: score+=3
+    age=(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(article["publishedAt"])).total_seconds()/3600
+    return max(1,min(100,score-min(18,int(age/8))))
+
+
+def article_id(url: str,title: str) -> str: return hashlib.sha1(f"{url}|{title}".encode()).hexdigest()[:16]
+def title_key(title: str) -> str:
+    words=re.sub(r"[^a-z0-9 ]"," ",title.lower());words=re.sub(r"\b(the|a|an|and|or|to|of|for|in|on|at|with|from|live|latest)\b"," ",words)
+    return " ".join(words.split())[:160]
+def fallback_summary(article: dict[str,Any]) -> str:
+    text=article.get("description","").strip()
+    return (text[:280]+("…" if len(text)>280 else "")) if text else article["title"]
+
+
+def call_github_model(batch: list[dict[str,Any]]) -> dict[str,str]:
+    if not GITHUB_TOKEN or not batch: return {}
+    simplified=[{"id":a["id"],"title":a["title"],"description":a.get("description",""),"source":a["sourceName"],"category":a["category"],"certainty":a["certainty"]} for a in batch]
+    prompt=("สรุปข่าวฟุตบอลต่อไปนี้เป็นภาษาไทยแบบกระชับ เรื่องละ 1-2 ประโยค ห้ามเพิ่มข้อเท็จจริงที่ไม่มีในหัวข้อหรือ description "
+            "ถ้าเป็นข่าวซื้อขายที่ยังไม่ยืนยัน ต้องใช้คำว่า 'มีรายงานว่า' หรือ 'กำลังมีข่าวเชื่อมโยง' ถ้า description ไม่พอ ให้แปลและย่อหัวข้อเท่านั้น "
+            "ตอบเป็น JSON object โดย key คือ id และ value คือสรุปภาษาไทย ห้ามใส่ markdown\n\n"+json.dumps(simplified,ensure_ascii=False))
+    body=json.dumps({"model":MODEL,"temperature":0.1,"max_tokens":2600,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":"คุณเป็นบรรณาธิการข่าวฟุตบอลภาษาไทยที่เคร่งครัดเรื่องความถูกต้อง แยกข้อเท็จจริงออกจากข่าวลือ และไม่แต่งข้อมูล"},{"role":"user","content":prompt}]}).encode()
+    request=urllib.request.Request("https://models.github.ai/inference/chat/completions",data=body,method="POST",headers={"Authorization":f"Bearer {GITHUB_TOKEN}","Content-Type":"application/json","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+    try:
+        with urllib.request.urlopen(request,timeout=80) as response: result=json.loads(response.read().decode())
+        content=result["choices"][0]["message"]["content"].strip();content=re.sub(r"^```(?:json)?\s*|\s*```$","",content,flags=re.I|re.S)
+        parsed=json.loads(content);return {str(k):str(v).strip() for k,v in parsed.items()}
+    except Exception as error:
+        print(f"GitHub Models summary failed: {error}");return {}
+
+
+def collect_articles() -> list[dict[str,Any]]:
+    jobs: list[tuple[str, dict[str,Any] | None]] = []
+    for feed in DIRECT_FEEDS:
+        jobs.append((feed["url"], feed))
+    for query in SEARCH_QUERIES:
+        url = "https://news.google.com/rss/search?" + urllib.parse.urlencode({
+            "q":query,"hl":"en-GB","gl":"GB","ceid":"GB:en"
+        })
+        jobs.append((url, None))
+
+    def run_job(job: tuple[str, dict[str,Any] | None]):
+        url,direct=job
+        try:
+            return [(item,direct) for item in parse_feed(fetch(url,attempts=2,timeout=12), direct["name"] if direct else "")]
+        except Exception as error:
+            print(f"Feed failed {url}: {error}")
+            return []
+
+    raw=[]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
+        for index,items in enumerate(executor.map(run_job,jobs),1):
+            raw.extend(items)
+            print(f"Fetched source {index}/{len(jobs)}: {len(items)} items")
+
+    articles=[];seen_urls=set();seen_titles=set();cutoff=dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=8)
+    for item,direct in raw:
+        source=match_source(item,direct)
+        if not source: continue
+        published=dt.datetime.fromisoformat(item["publishedAt"])
+        if published<cutoff: continue
+        title=re.sub(r"\s+-\s+[^-]{2,45}$","",item["title"]).strip() if not direct else item["title"]
+        key=title_key(title)
+        if item["url"] in seen_urls or key in seen_titles: continue
+        seen_urls.add(item["url"]);seen_titles.add(key)
+        text=f"{title} {item.get('description','')}";clubs,nations=classify_teams(text)
+        if not clubs and not nations and not re.search(r"\b(football|soccer|premier league|champions league|world cup|euro|uefa|fifa|la liga|bundesliga)\b",text,re.I): continue
+        category=classify_category(text,nations);certainty=classify_certainty(text,source["tier"],category);trust=source["score"]
+        if item.get("author") and any(p["name"].lower() in item["author"].lower() for p in JOURNALISTS): trust=min(100,trust+2)
+        article={"id":article_id(item["url"],title),"title":title,"url":item["url"],"description":item.get("description",""),"publishedAt":item["publishedAt"],"author":item.get("author",""),"sourceName":source["name"],"sourceTier":source["tier"],"sourceDomain":source.get("domain",""),"trustScore":trust,"teams":clubs,"nations":nations,"category":category,"certainty":certainty,"isBreaking":bool(BREAKING_WORDS.search(text)),"summaryTh":"","importance":0}
+        article["importance"]=importance_score(article);articles.append(article)
+    articles.sort(key=lambda a:(a["importance"],a["publishedAt"]),reverse=True)
+    return articles[:MAX_ARTICLES]
+
+
+def summarize_articles(articles: list[dict[str,Any]]) -> None:
+    summaries={}
+    for start in range(0,min(len(articles),AI_SUMMARY_LIMIT),8): summaries.update(call_github_model(articles[start:start+8]));time.sleep(.8)
+    for article in articles: article["summaryTh"]=summaries.get(article["id"]) or fallback_summary(article)
+
+
+def source_catalog() -> list[dict[str,Any]]:
+    result=[{"name":name,"domain":domain,"tier":"official","score":100} for domain,name in OFFICIAL_DOMAINS.items()]
+    result += [{"name":s["name"],"domain":", ".join(s.get("domains",[])),"tier":s["tier"],"score":s["score"]} for s in TRUSTED_SOURCES]
+    return sorted(result,key=lambda x:(x["tier"],-x["score"],x["name"]))
+
+
+def main() -> None:
+    articles=collect_articles();summarize_articles(articles)
+    payload={"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"articleCount":len(articles),"articles":articles,"sources":source_catalog(),"journalists":JOURNALISTS,"teams":TEAMS,"methodology":{"summary":"Titles and feed excerpts only. Full articles are never copied.","aiModel":MODEL if GITHUB_TOKEN else None}}
+    OUTPUT.parent.mkdir(parents=True,exist_ok=True);OUTPUT.write_text(json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8");print(f"Wrote {len(articles)} articles to {OUTPUT}")
+
+if __name__=="__main__": main()
