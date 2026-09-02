@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  models: read
   pages: write
   id-token: write
 
@@ -32,11 +31,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build trusted news data and Thai summaries
+      - name: Build trusted news and stats data
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SUMMARY_MODEL: openai/gpt-4o-mini
-          AI_SUMMARY_LIMIT: "42"
+          FOOTBALL_DATA_API_KEY: ${{ secrets.FOOTBALL_DATA_API_KEY }}
           MAX_ARTICLES: "180"
         run: python scripts/build_news.py
 
