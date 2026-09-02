@@ -391,6 +391,57 @@ def call_football_data(path: str) -> dict[str,Any] | None:
         return None
 
 
+CLUB_SUFFIX_WORDS=re.compile(r"\b(fc|cf|afc|sc|ac|ssc|ud|cd|rc|bk|if|bv|calcio|club)\b")
+
+def normalize_club_name(name: str) -> str:
+    n=CLUB_SUFFIX_WORDS.sub(" ",name.lower())
+    return re.sub(r"[^a-z0-9]+"," ",n).strip()
+
+
+def build_full_team_roster() -> tuple[list[dict[str,Any]],dict[str,str]]:
+    # Fetch every club in the 5 big leagues from football-data.org and merge with the
+    # hand-curated priority clubs above -- their ids/aliases/journalist coverage are
+    # kept exactly as written, this only adds the ~89 non-priority clubs on top. No key
+    # -> the curated list is returned unchanged (this is what ran before this feature
+    # existed). Auto-generated aliases deliberately skip TLA codes (e.g. "ARS") -- a
+    # bare 3-letter substring match against raw article text is too likely to false-hit
+    # on unrelated words; full name + short name is the same shape the curated entries
+    # already use.
+    #
+    # Dedup against the curated priority clubs by *normalized* name/alias, not exact
+    # string equality -- football-data.org's official names ("Arsenal FC", "Real Madrid
+    # CF", "FC Bayern München") routinely don't match our curated bare names ("Arsenal",
+    # "Real Madrid", "Bayern Munich") verbatim. Comparing against the full alias set
+    # (which already includes variants like "bayern münchen") after stripping club-type
+    # suffix words catches these; a first pass here caught all 8 Premier League priority
+    # clubs slipping through as false "new" teams under exact-match comparison.
+    if not FOOTBALL_DATA_API_KEY: return list(TEAMS),{}
+    existing_norms={normalize_club_name(a) for t in TEAMS if t["kind"]=="club" for a in (t["aliases"]+[t["name"],t["short"]])}
+    existing_norms.discard("")
+    extra_teams=[];extra_domains={};seen_ids=set()
+    for index,league in enumerate(LEAGUES):
+        if index>0: time.sleep(7)  # shares football-data.org's 10 req/min budget with fetch_stats
+        data=call_football_data(f"competitions/{league['code']}/teams")
+        if not data:
+            print(f"Skipping {league['name']} team roster -- fetch failed, see log above.")
+            continue
+        for team in data.get("teams",[]):
+            name=team.get("name","")
+            if not name: continue
+            short=team.get("shortName") or name
+            if normalize_club_name(name) in existing_norms or normalize_club_name(short) in existing_norms:
+                continue  # already covered by a curated priority club
+            slug=re.sub(r"[^a-z0-9]+","-",name.lower()).strip("-")
+            team_id=f"club-{slug}"
+            if team_id in seen_ids: continue
+            seen_ids.add(team_id)
+            aliases=sorted({a.lower() for a in (name,short) if a})
+            extra_teams.append({"id":team_id,"name":name,"short":short,"kind":"club","aliases":aliases,"league":league["code"]})
+            domain=domain_of(team.get("website") or "")
+            if domain and domain not in OFFICIAL_DOMAINS: extra_domains[domain]=name
+    return list(TEAMS)+extra_teams,extra_domains
+
+
 def fetch_stats() -> dict[str,Any]:
     if not FOOTBALL_DATA_API_KEY:
         return {"generatedAt":None,"leagues":[],"methodology":{"message":"Set FOOTBALL_DATA_API_KEY to enable standings/form."}}
@@ -419,6 +470,14 @@ def fetch_stats() -> dict[str,Any]:
 
 
 def main() -> None:
+    if FOOTBALL_DATA_API_KEY:
+        full_roster,extra_domains=build_full_team_roster()
+        added=len(full_roster)-len(TEAMS)
+        TEAMS[:]=full_roster
+        OFFICIAL_DOMAINS.update(extra_domains)
+        print(f"Team roster: {len(TEAMS)} total ({added} auto-fetched, {len(extra_domains)} new official domains)")
+        time.sleep(7)  # clear the 10 req/min budget before fetch_stats' own calls below
+
     articles=collect_articles();summarize_articles(articles)
     payload={"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"articleCount":len(articles),"articles":articles,"sources":source_catalog(),"journalists":JOURNALISTS,"teams":TEAMS,"methodology":{"summary":"Titles and feed excerpts only. Full articles are never copied.","aiModel":None,"translationStatus":"No AI translation provider is configured yet -- summaryTh is a placeholder, not a translation."}}
     OUTPUT.parent.mkdir(parents=True,exist_ok=True);OUTPUT.write_text(json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8");print(f"Wrote {len(articles)} articles to {OUTPUT}")
