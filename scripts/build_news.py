@@ -156,6 +156,20 @@ SEARCH_QUERIES += [
     'Premier League OR "Champions League" tactical trends when:7d',
 ]
 
+# Broad per-league coverage for the ~89 non-priority clubs added by
+# build_full_team_roster() -- those clubs have no dedicated per-team query (that only
+# exists for the 11 curated priority clubs, see the SEARCH_QUERIES block above), so
+# without this they'd only be tagged when they happen to show up in an unrelated query.
+# One query per big-5 league is enough to surface most clubs in it, tagged after the
+# fact via classify_teams() against the full roster.
+SEARCH_QUERIES += [
+    '"Premier League" football when:1d',
+    '"La Liga" football when:1d',
+    'Bundesliga football when:1d',
+    '"Serie A" football when:1d',
+    '"Ligue 1" football when:1d',
+]
+
 TRANSFER_WORDS = re.compile(r"\b(transfer|sign(?:ed|ing)?|deal|bid|offer|target|interest(?:ed)?|talks|negotiat|medical|contract|loan|move|fee|release clause|window)\b", re.I)
 ANALYSIS_WORDS = re.compile(r"\b(analysis|tactical|tactics|inside|explained|why|feature|interview|exclusive|long read|profile|opinion)\b", re.I)
 INJURY_WORDS = re.compile(r"\b(injur|fitness|hamstring|ankle|knee|surgery|ruled out|doubt)\b", re.I)
