@@ -24,9 +24,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "data" / "news.json"
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-MODEL = os.getenv("SUMMARY_MODEL", "openai/gpt-4o-mini")
-AI_SUMMARY_LIMIT = int(os.getenv("AI_SUMMARY_LIMIT", "42"))
 MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "180"))
 USER_AGENT = "FootballIntelligenceHub/1.0 (+GitHub Pages personal RSS reader)"
 
@@ -283,20 +280,13 @@ def fallback_summary(article: dict[str,Any]) -> str:
     return (text[:280]+("…" if len(text)>280 else "")) if text else article["title"]
 
 
-def call_github_model(batch: list[dict[str,Any]]) -> dict[str,str]:
-    if not GITHUB_TOKEN or not batch: return {}
-    simplified=[{"id":a["id"],"title":a["title"],"description":a.get("description",""),"source":a["sourceName"],"category":a["category"],"certainty":a["certainty"]} for a in batch]
-    prompt=("สรุปข่าวฟุตบอลต่อไปนี้เป็นภาษาไทยแบบกระชับ เรื่องละ 1-2 ประโยค ห้ามเพิ่มข้อเท็จจริงที่ไม่มีในหัวข้อหรือ description "
-            "ถ้าเป็นข่าวซื้อขายที่ยังไม่ยืนยัน ต้องใช้คำว่า 'มีรายงานว่า' หรือ 'กำลังมีข่าวเชื่อมโยง' ถ้า description ไม่พอ ให้แปลและย่อหัวข้อเท่านั้น "
-            "ตอบเป็น JSON object โดย key คือ id และ value คือสรุปภาษาไทย ห้ามใส่ markdown\n\n"+json.dumps(simplified,ensure_ascii=False))
-    body=json.dumps({"model":MODEL,"temperature":0.1,"max_tokens":2600,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":"คุณเป็นบรรณาธิการข่าวฟุตบอลภาษาไทยที่เคร่งครัดเรื่องความถูกต้อง แยกข้อเท็จจริงออกจากข่าวลือ และไม่แต่งข้อมูล"},{"role":"user","content":prompt}]}).encode()
-    request=urllib.request.Request("https://models.github.ai/inference/chat/completions",data=body,method="POST",headers={"Authorization":f"Bearer {GITHUB_TOKEN}","Content-Type":"application/json","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
-    try:
-        with urllib.request.urlopen(request,timeout=80) as response: result=json.loads(response.read().decode())
-        content=result["choices"][0]["message"]["content"].strip();content=re.sub(r"^```(?:json)?\s*|\s*```$","",content,flags=re.I|re.S)
-        parsed=json.loads(content);return {str(k):str(v).strip() for k,v in parsed.items()}
-    except Exception as error:
-        print(f"GitHub Models summary failed: {error}");return {}
+# No AI translation provider is wired up yet. This used to call GitHub Models, which
+# was permanently retired 2026-07-30 (see git history/commit messages for the
+# investigation) -- that call never actually worked, it just silently fell back to
+# English every run. Rather than reach for another provider blind, this is deliberately
+# left as a no-AI state for now: summaryEn carries the real (cleaned) English text and
+# summaryTh is an honest placeholder, not a fake translation. Swap summarize_articles
+# below for a real translator call when one is chosen.
 
 
 def collect_articles() -> list[dict[str,Any]]:
@@ -337,7 +327,7 @@ def collect_articles() -> list[dict[str,Any]]:
         if not clubs and not nations and not re.search(r"\b(football|soccer|premier league|champions league|world cup|euro|uefa|fifa|la liga|bundesliga)\b",text,re.I): continue
         category=classify_category(text,nations);certainty=classify_certainty(text,source["tier"],category);trust=source["score"]
         if item.get("author") and any(p["name"].lower() in item["author"].lower() for p in JOURNALISTS): trust=min(100,trust+2)
-        article={"id":article_id(item["url"],title),"title":title,"url":item["url"],"description":item.get("description",""),"publishedAt":item["publishedAt"],"author":item.get("author",""),"sourceName":source["name"],"sourceTier":source["tier"],"sourceDomain":source.get("domain",""),"trustScore":trust,"teams":clubs,"nations":nations,"category":category,"certainty":certainty,"isBreaking":bool(BREAKING_WORDS.search(text)),"summaryTh":"","importance":0}
+        article={"id":article_id(item["url"],title),"title":title,"url":item["url"],"description":item.get("description",""),"publishedAt":item["publishedAt"],"author":item.get("author",""),"sourceName":source["name"],"sourceTier":source["tier"],"sourceDomain":source.get("domain",""),"trustScore":trust,"teams":clubs,"nations":nations,"category":category,"certainty":certainty,"isBreaking":bool(BREAKING_WORDS.search(text)),"summaryEn":"","summaryTh":"","translated":False,"importance":0}
         article["importance"]=importance_score(article);articles.append(article)
     articles.sort(key=lambda a:(a["importance"],a["publishedAt"]),reverse=True)
     # A single global importance sort crowds out analysis/tactical/interview/feature
@@ -357,9 +347,10 @@ def collect_articles() -> list[dict[str,Any]]:
 
 
 def summarize_articles(articles: list[dict[str,Any]]) -> None:
-    summaries={}
-    for start in range(0,min(len(articles),AI_SUMMARY_LIMIT),8): summaries.update(call_github_model(articles[start:start+8]));time.sleep(.8)
-    for article in articles: article["summaryTh"]=summaries.get(article["id"]) or fallback_summary(article)
+    for article in articles:
+        article["summaryEn"]=fallback_summary(article)
+        article["summaryTh"]="ยังไม่มีคำแปลภาษาไทยสำหรับข่าวนี้"
+        article["translated"]=False
 
 
 def source_catalog() -> list[dict[str,Any]]:
@@ -370,7 +361,7 @@ def source_catalog() -> list[dict[str,Any]]:
 
 def main() -> None:
     articles=collect_articles();summarize_articles(articles)
-    payload={"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"articleCount":len(articles),"articles":articles,"sources":source_catalog(),"journalists":JOURNALISTS,"teams":TEAMS,"methodology":{"summary":"Titles and feed excerpts only. Full articles are never copied.","aiModel":MODEL if GITHUB_TOKEN else None}}
+    payload={"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"articleCount":len(articles),"articles":articles,"sources":source_catalog(),"journalists":JOURNALISTS,"teams":TEAMS,"methodology":{"summary":"Titles and feed excerpts only. Full articles are never copied.","aiModel":None,"translationStatus":"No AI translation provider is configured yet -- summaryTh is a placeholder, not a translation."}}
     OUTPUT.parent.mkdir(parents=True,exist_ok=True);OUTPUT.write_text(json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8");print(f"Wrote {len(articles)} articles to {OUTPUT}")
 
 if __name__=="__main__": main()
