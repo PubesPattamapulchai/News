@@ -266,6 +266,14 @@ def fallback_summary(article: dict[str,Any]) -> str:
     return (text[:280]+("…" if len(text)>280 else "")) if text else article["title"]
 
 
+# NOTE: GitHub Models (https://models.github.ai/...) was fully retired by GitHub on
+# 2026-07-30 - the playground, model catalog, inference API, and BYOK endpoints were
+# all shut down for every customer, with no drop-in replacement at the same URL/auth
+# scheme. This repo's history starts 2026-07-29, so every scheduled run has occurred
+# after (or on the very eve of) that shutdown, which is why summaryTh has always
+# silently fallen back to fallback_summary(). Restoring real Thai summaries requires
+# migrating this call to a different provider (e.g. Azure AI Foundry) with new
+# credentials/endpoint - simply tweaking this request will not bring it back.
 def call_github_model(batch: list[dict[str,Any]]) -> dict[str,str]:
     if not GITHUB_TOKEN or not batch: return {}
     simplified=[{"id":a["id"],"title":a["title"],"description":a.get("description",""),"source":a["sourceName"],"category":a["category"],"certainty":a["certainty"]} for a in batch]
@@ -274,12 +282,36 @@ def call_github_model(batch: list[dict[str,Any]]) -> dict[str,str]:
             "ตอบเป็น JSON object โดย key คือ id และ value คือสรุปภาษาไทย ห้ามใส่ markdown\n\n"+json.dumps(simplified,ensure_ascii=False))
     body=json.dumps({"model":MODEL,"temperature":0.1,"max_tokens":2600,"response_format":{"type":"json_object"},"messages":[{"role":"system","content":"คุณเป็นบรรณาธิการข่าวฟุตบอลภาษาไทยที่เคร่งครัดเรื่องความถูกต้อง แยกข้อเท็จจริงออกจากข่าวลือ และไม่แต่งข้อมูล"},{"role":"user","content":prompt}]}).encode()
     request=urllib.request.Request("https://models.github.ai/inference/chat/completions",data=body,method="POST",headers={"Authorization":f"Bearer {GITHUB_TOKEN}","Content-Type":"application/json","Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+
     try:
-        with urllib.request.urlopen(request,timeout=80) as response: result=json.loads(response.read().decode())
-        content=result["choices"][0]["message"]["content"].strip();content=re.sub(r"^```(?:json)?\s*|\s*```$","",content,flags=re.I|re.S)
-        parsed=json.loads(content);return {str(k):str(v).strip() for k,v in parsed.items()}
+        with urllib.request.urlopen(request,timeout=80) as response:
+            raw_body=response.read()
+    except urllib.error.HTTPError as error:
+        try: detail=error.read().decode("utf-8","replace")
+        except Exception: detail="<could not read response body>"
+        print(f"GitHub Models summary failed: HTTP {error.code} {error.reason}. Response body: {detail[:2000]}")
+        return {}
+    except urllib.error.URLError as error:
+        print(f"GitHub Models summary failed: network/connection error: {error.reason}")
+        return {}
+    except TimeoutError as error:
+        print(f"GitHub Models summary failed: request timed out: {error}")
+        return {}
+
+    try:
+        result=json.loads(raw_body.decode("utf-8"))
+        content=result["choices"][0]["message"]["content"].strip()
     except Exception as error:
-        print(f"GitHub Models summary failed: {error}");return {}
+        print(f"GitHub Models summary failed: unexpected response shape ({type(error).__name__}: {error}). Raw response: {raw_body[:2000]!r}")
+        return {}
+
+    content=re.sub(r"^```(?:json)?\s*|\s*```$","",content,flags=re.I|re.S)
+    try:
+        parsed=json.loads(content)
+        return {str(k):str(v).strip() for k,v in parsed.items()}
+    except Exception as error:
+        print(f"GitHub Models summary failed: could not parse model output as JSON ({type(error).__name__}: {error}). Model content was: {content[:2000]!r}")
+        return {}
 
 
 def collect_articles() -> list[dict[str,Any]]:
