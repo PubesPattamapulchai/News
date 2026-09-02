@@ -128,6 +128,23 @@ SEARCH_QUERIES += [
     ]
 ]
 
+# Dedicated analysis/long-read sourcing: looser recency windows (analysis pieces age
+# slower than breaking news) and targeted at outlets/phrasing associated with tactical
+# breakdowns, interviews and features rather than transfer or match-report wire copy.
+SEARCH_QUERIES += [
+    'site:nytimes.com/athletic tactical analysis football when:6d',
+    'site:theguardian.com/football tactics OR analysis when:6d',
+    'site:espn.com soccer analysis OR tactics when:6d',
+    'site:skysports.com football analysis when:6d',
+    'site:telegraph.co.uk football analysis when:6d',
+    'site:thetimes.com football analysis when:6d',
+    '"tactical analysis" football when:6d',
+    'football "long read" OR "in-depth" when:7d',
+    'football interview exclusive when:5d',
+    'football "why" tactics explained when:6d',
+    'Premier League OR "Champions League" tactical trends when:7d',
+]
+
 TRANSFER_WORDS = re.compile(r"\b(transfer|sign(?:ed|ing)?|deal|bid|offer|target|interest(?:ed)?|talks|negotiat|medical|contract|loan|move|fee|release clause|window)\b", re.I)
 ANALYSIS_WORDS = re.compile(r"\b(analysis|tactical|tactics|inside|explained|why|feature|interview|exclusive|long read|profile|opinion)\b", re.I)
 INJURY_WORDS = re.compile(r"\b(injur|fitness|hamstring|ankle|knee|surgery|ruled out|doubt)\b", re.I)
@@ -323,7 +340,20 @@ def collect_articles() -> list[dict[str,Any]]:
         article={"id":article_id(item["url"],title),"title":title,"url":item["url"],"description":item.get("description",""),"publishedAt":item["publishedAt"],"author":item.get("author",""),"sourceName":source["name"],"sourceTier":source["tier"],"sourceDomain":source.get("domain",""),"trustScore":trust,"teams":clubs,"nations":nations,"category":category,"certainty":certainty,"isBreaking":bool(BREAKING_WORDS.search(text)),"summaryTh":"","importance":0}
         article["importance"]=importance_score(article);articles.append(article)
     articles.sort(key=lambda a:(a["importance"],a["publishedAt"]),reverse=True)
-    return articles[:MAX_ARTICLES]
+    # A single global importance sort crowds out analysis/tactical/interview/feature
+    # pieces almost entirely -- they score lower than breaking transfer/match news, so
+    # even when the search queries above surface plenty of them, the top-N cut below
+    # would otherwise leave the analysis views nearly empty. Reserve a slice of the cap
+    # for the best analysis-like content regardless of how it stacks up against
+    # transfer/match importance, fill the rest from the overall ranking, and re-sort.
+    analysis_categories={"analysis","tactical","interview","feature"}
+    reserved=max(0,min(len(articles),MAX_ARTICLES//4))
+    top_analysis=[a for a in articles if a["category"] in analysis_categories][:reserved]
+    reserved_ids={a["id"] for a in top_analysis}
+    remaining=[a for a in articles if a["id"] not in reserved_ids]
+    selected=(top_analysis+remaining)[:MAX_ARTICLES]
+    selected.sort(key=lambda a:(a["importance"],a["publishedAt"]),reverse=True)
+    return selected
 
 
 def summarize_articles(articles: list[dict[str,Any]]) -> None:
