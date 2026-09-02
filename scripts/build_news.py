@@ -24,7 +24,21 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "data" / "news.json"
+STATS_OUTPUT = ROOT / "data" / "stats.json"
 MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "180"))
+FOOTBALL_DATA_API_KEY = os.getenv("FOOTBALL_DATA_API_KEY", "")
+
+# The "big 5" European leagues -- codes per football-data.org's v4 lookup table.
+# Together these cover every club in TEAMS (Premier League clubs live in PL, Real
+# Madrid/Barcelona in PD, Bayern in BL1); Serie A and Ligue 1 are included for full
+# 5-league coverage per the "all teams in the 5 big leagues" scope.
+LEAGUES = [
+    {"code":"PL","name":"Premier League","country":"England"},
+    {"code":"PD","name":"La Liga","country":"Spain"},
+    {"code":"BL1","name":"Bundesliga","country":"Germany"},
+    {"code":"SA","name":"Serie A","country":"Italy"},
+    {"code":"FL1","name":"Ligue 1","country":"France"},
+]
 USER_AGENT = "FootballIntelligenceHub/1.0 (+GitHub Pages personal RSS reader)"
 
 TEAMS = [
@@ -359,9 +373,58 @@ def source_catalog() -> list[dict[str,Any]]:
     return sorted(result,key=lambda x:(x["tier"],-x["score"],x["name"]))
 
 
+def call_football_data(path: str) -> dict[str,Any] | None:
+    if not FOOTBALL_DATA_API_KEY: return None
+    request=urllib.request.Request(f"https://api.football-data.org/v4/{path}",headers={"X-Auth-Token":FOOTBALL_DATA_API_KEY,"Accept":"application/json"})
+    try:
+        with urllib.request.urlopen(request,timeout=20) as response: return json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        try: detail=error.read().decode("utf-8","replace")
+        except Exception: detail="<could not read response body>"
+        print(f"football-data.org request failed: HTTP {error.code} {error.reason} for {path}. Response: {detail[:500]}")
+        return None
+    except urllib.error.URLError as error:
+        print(f"football-data.org request failed: network error for {path}: {error.reason}")
+        return None
+    except Exception as error:
+        print(f"football-data.org request failed: unexpected error for {path}: {type(error).__name__}: {error}")
+        return None
+
+
+def fetch_stats() -> dict[str,Any]:
+    if not FOOTBALL_DATA_API_KEY:
+        return {"generatedAt":None,"leagues":[],"methodology":{"message":"Set FOOTBALL_DATA_API_KEY to enable standings/form."}}
+    leagues=[]
+    for index,league in enumerate(LEAGUES):
+        if index>0: time.sleep(7)  # free tier allows 10 req/min -- stay comfortably under it
+        data=call_football_data(f"competitions/{league['code']}/standings")
+        if not data:
+            print(f"Skipping {league['name']} standings -- fetch failed, see log above.")
+            continue
+        groups=data.get("standings",[])
+        total=next((g for g in groups if g.get("type")=="TOTAL"),groups[0] if groups else None)
+        table=[]
+        for row in (total.get("table",[]) if total else []):
+            team=row.get("team",{})
+            table.append({
+                "position":row.get("position"),"teamId":team.get("id"),"teamName":team.get("name"),
+                "shortName":team.get("shortName"),"tla":team.get("tla"),"crest":team.get("crest"),
+                "playedGames":row.get("playedGames"),"won":row.get("won"),"draw":row.get("draw"),
+                "lost":row.get("lost"),"points":row.get("points"),"goalsFor":row.get("goalsFor"),
+                "goalsAgainst":row.get("goalsAgainst"),"goalDifference":row.get("goalDifference"),
+                "form":row.get("form"),
+            })
+        leagues.append({"code":league["code"],"name":league["name"],"country":league["country"],"standings":table})
+    return {"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"leagues":leagues,"methodology":{"message":"Standings and recent form from football-data.org (free tier).","source":"football-data.org"}}
+
+
 def main() -> None:
     articles=collect_articles();summarize_articles(articles)
     payload={"generatedAt":dt.datetime.now(dt.timezone.utc).isoformat(),"articleCount":len(articles),"articles":articles,"sources":source_catalog(),"journalists":JOURNALISTS,"teams":TEAMS,"methodology":{"summary":"Titles and feed excerpts only. Full articles are never copied.","aiModel":None,"translationStatus":"No AI translation provider is configured yet -- summaryTh is a placeholder, not a translation."}}
     OUTPUT.parent.mkdir(parents=True,exist_ok=True);OUTPUT.write_text(json.dumps(payload,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8");print(f"Wrote {len(articles)} articles to {OUTPUT}")
+
+    stats=fetch_stats()
+    STATS_OUTPUT.parent.mkdir(parents=True,exist_ok=True);STATS_OUTPUT.write_text(json.dumps(stats,ensure_ascii=False,separators=(",",":"))+"\n",encoding="utf-8")
+    print(f"Wrote {len(stats.get('leagues',[]))} leagues to {STATS_OUTPUT}")
 
 if __name__=="__main__": main()
